@@ -143,6 +143,11 @@ function translitWord(word: string): string {
   let out = '';
   let i = 0;
   while (i < low.length) {
+    // «…ye» на конце слова — это «…ые» (besprovodnye → беспроводные).
+    if (i === low.length - 2 && low.endsWith('ye')) {
+      out += 'ые';
+      break;
+    }
     let matched = false;
     for (const [lat, cyr] of TRANSLIT_PAIRS) {
       if (low.startsWith(lat, i)) {
