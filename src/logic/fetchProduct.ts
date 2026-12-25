@@ -71,9 +71,10 @@ function parseMetaTags(html: string): Record<string, string> {
   return out;
 }
 
+// Только те прокси, что отдают CORS-заголовки даже при ошибке — иначе браузер
+// пишет красную ошибку в консоль, хотя приложение просто продолжает работу.
 const CORS_PROXIES: Array<(u: string) => string> = [
   (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
-  (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
 ];
 
 async function imageExists(url: string): Promise<boolean> {
