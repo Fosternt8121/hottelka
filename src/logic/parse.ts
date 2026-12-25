@@ -83,6 +83,83 @@ export function titleFromText(raw: string, url: string | null): string | undefin
   return undefined;
 }
 
+/* Обратная транслитерация slug'а: «sviter-oversajz» → «Свитер оверсайз». */
+const TRANSLIT_PAIRS: Array<[string, string]> = [
+  ['shch', 'щ'],
+  ['sch', 'щ'],
+  ['shh', 'ш'],
+  ['zh', 'ж'],
+  ['kh', 'х'],
+  ['ts', 'ц'],
+  ['ch', 'ч'],
+  ['sh', 'ш'],
+  ['yu', 'ю'],
+  ['ya', 'я'],
+  ['yo', 'ё'],
+  ['ye', 'е'],
+  ['j', 'й'],
+  ['x', 'кс'],
+  ['w', 'в'],
+  ['q', 'к'],
+  ['a', 'а'],
+  ['b', 'б'],
+  ['c', 'ц'],
+  ['d', 'д'],
+  ['e', 'е'],
+  ['f', 'ф'],
+  ['g', 'г'],
+  ['h', 'х'],
+  ['i', 'и'],
+  ['k', 'к'],
+  ['l', 'л'],
+  ['m', 'м'],
+  ['n', 'н'],
+  ['o', 'о'],
+  ['p', 'п'],
+  ['r', 'р'],
+  ['s', 'с'],
+  ['t', 'т'],
+  ['u', 'у'],
+  ['v', 'в'],
+  ['y', 'й'],
+  ['z', 'з'],
+];
+
+/* Латинские бренды и термины, которые транслитерировать не нужно. */
+const LATIN_WORDS = new Set([
+  'iphone', 'ipad', 'ipod', 'airpods', 'macbook', 'imac', 'apple', 'watch',
+  'samsung', 'xiaomi', 'huawei', 'honor', 'realme', 'oppo', 'vivo', 'oneplus',
+  'poco', 'redmi', 'sony', 'philips', 'bosch', 'dyson', 'nike', 'adidas',
+  'puma', 'reebok', 'asics', 'zara', 'uniqlo', 'kaspersky', 'windows', 'office',
+  'google', 'android', 'usb', 'hdmi', 'type', 'pro', 'max', 'plus', 'mini',
+  'ultra', 'lite', 'air', 'premium', 'deluxe', 'smart', 'led', 'rgb', 'wi',
+  'fi', 'bluetooth', 'gps', '4k', 'full', 'hd', 'tv',
+]);
+
+function translitWord(word: string): string {
+  const low = word.toLowerCase();
+  if (LATIN_WORDS.has(low)) return word;
+  if (!/^[a-z]+$/.test(low)) return word;
+  let out = '';
+  let i = 0;
+  while (i < low.length) {
+    let matched = false;
+    for (const [lat, cyr] of TRANSLIT_PAIRS) {
+      if (low.startsWith(lat, i)) {
+        out += cyr;
+        i += lat.length;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      out += word[i];
+      i += 1;
+    }
+  }
+  return out;
+}
+
 /** Название из slug в ссылке (Ozon и похожие магазины). */
 export function titleFromSlug(url: string): string | undefined {
   try {
@@ -107,7 +184,10 @@ export function titleFromSlug(url: string): string | undefined {
     const words = decodeURIComponent(slug)
       .replace(/[-_]+/g, ' ')
       .replace(/\s+/g, ' ')
-      .trim();
+      .trim()
+      .split(' ')
+      .map((w) => translitWord(w))
+      .join(' ');
     if (words.length < 4) return undefined;
     return words.charAt(0).toUpperCase() + words.slice(1);
   } catch {

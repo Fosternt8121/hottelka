@@ -29,6 +29,53 @@ async function fetchJson(url: string, ms = 8000): Promise<unknown | null> {
   }
 }
 
+async function fetchText(url: string, ms = 8000): Promise<string | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { Accept: 'text/html,application/xhtml+xml,*/*' },
+      referrerPolicy: 'no-referrer',
+      credentials: 'omit',
+    });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeHtml(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ');
+}
+
+function parseMetaTags(html: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const tags = html.match(/<meta\b[^>]*>/gi) ?? [];
+  for (const tag of tags) {
+    const prop = tag.match(/(?:property|name|itemprop)\s*=\s*["']([^"']+)["']/i)?.[1];
+    const content = tag.match(/content\s*=\s*["']([^"']*)["']/i)?.[1];
+    if (prop && content && !(prop.toLowerCase() in out)) {
+      out[prop.toLowerCase()] = decodeHtml(content);
+    }
+  }
+  return out;
+}
+
+const CORS_PROXIES: Array<(u: string) => string> = [
+  (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
+  (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
+];
+
 async function imageExists(url: string): Promise<boolean> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 5000);
@@ -206,11 +253,7 @@ async function fetchWbApi(nm: number): Promise<WbApiProduct | null> {
   }
 
   // 2) Если сеть/провайдер режет card.wb.ru — пробуем через публичные CORS-прокси.
-  const proxies = [
-    (u: string) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
-    (u: string) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
-  ];
-  for (const proxy of proxies) {
+  for (const proxy of CORS_PROXIES) {
     for (const url of urls.slice(0, 1)) {
       const product = pick(await fetchJson(proxy(url), 7000));
       if (product) return product;
@@ -360,21 +403,12 @@ async function fetchOzon(url: string): Promise<Partial<FetchResult>> {
     `/product/${info.id}/`,
   )}`;
 
-  // 1) Через публичный CORS-прокси: основной путь, чтобы не ловить CORS-ошибку
-  //    в консоли, если магазин вообще не отдаёт заголовок для браузера.
-  const proxied = await fetchJson(
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(apiUrl)}`,
-    7000,
-  );
-  if (proxied) {
-    const parsed = parseOzonWidgets(proxied);
-    if (parsed.title || parsed.image || parsed.price) return parsed;
-  }
-
-  // 2) Напрямую: если CORS когда-нибудь разрешат или откроется через прокси-расширение.
-  const direct = await fetchJson(apiUrl, 5500);
-  if (direct) {
-    const parsed = parseOzonWidgets(direct);
+  // Ozon закрыт антиботом и не отдаёт CORS-заголовки, поэтому ходим только
+  // через публичные CORS-прокси — так в консоли нет сетевых ошибок.
+  for (const proxy of CORS_PROXIES) {
+    const data = await fetchJson(proxy(apiUrl), 7000);
+    if (!data) continue;
+    const parsed = parseOzonWidgets(data);
     if (parsed.title || parsed.image || parsed.price) return parsed;
   }
 
@@ -405,6 +439,30 @@ function looksLikeBadTitle(title: string | undefined, host: string): boolean {
   if (low === host || low === `www.${host}`) return true;
   if (/^[a-z0-9-]+$/i.test(low) && !low.includes(' ') && /-/.test(low)) return true;
   return BAD_TITLES.some((bad) => low.includes(bad));
+}
+
+/** Запасной путь: тянем страницу через CORS-прокси и разбираем OpenGraph. */
+async function fetchOgViaProxy(url: string, host: string): Promise<Partial<FetchResult>> {
+  for (const proxy of CORS_PROXIES) {
+    const html = await fetchText(proxy(url), 9000);
+    if (!html || html.length < 200 || !/<meta/i.test(html)) continue;
+    const meta = parseMetaTags(html);
+    const rawTitle = meta['og:title'] || meta['twitter:title'];
+    const htmlTitle = html.match(/<title[^>]*>([^<]{3,180})<\/title>/i)?.[1];
+    const title = rawTitle || (htmlTitle ? decodeHtml(htmlTitle) : undefined);
+    const out: Partial<FetchResult> = {};
+    if (title && !looksLikeBadTitle(title, host)) out.title = truncate(title, 170);
+    const desc = meta['og:description'] || meta['description'] || meta['twitter:description'];
+    if (desc && desc.length > 12 && !looksLikeBadTitle(desc, host)) {
+      out.description = truncate(desc, 260);
+    }
+    const img = meta['og:image'] || meta['twitter:image'];
+    if (img && !/favicon|logo|sprite/i.test(img)) {
+      out.image = normalizeImage(img, url);
+    }
+    if (out.title || out.image) return out;
+  }
+  return {};
 }
 
 async function fetchGeneric(url: string, shop: ShopInfo): Promise<Partial<FetchResult>> {
@@ -440,6 +498,13 @@ async function fetchGeneric(url: string, shop: ShopInfo): Promise<Partial<FetchR
     if (img && !/favicon|logo|sprite/i.test(img)) {
       out.image = normalizeImage(img, url);
     }
+  }
+
+  if (!out.title || !out.image) {
+    const og = await fetchOgViaProxy(url, host);
+    if (!out.title && og.title) out.title = og.title;
+    if (!out.image && og.image) out.image = og.image;
+    if (!out.description && og.description) out.description = og.description;
   }
 
   if (!out.title) {
